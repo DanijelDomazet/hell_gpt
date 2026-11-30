@@ -77,9 +77,55 @@ class ChatSession:
 
     def _write(self, messages: List[Dict[str, str]], chat_id: str) -> None:
         file_path = self.storage_path / chat_id
-        # NOTE: messages may include tool calls/responses; write atomically-ish.
+        # NOTE: messages may include tool calls/responses.
+        # Sanitize before persisting to avoid invalid tool-message sequences such as:
+        #   - role="tool" without a preceding assistant message that contains tool_calls.
+        # OpenAI rejects such histories with:
+        #   "messages with role 'tool' must be a response to a preceding message with 'tool_calls'"
+        messages = self._sanitize_tool_protocol(messages)
         with file_path.open("w") as f:
             json.dump(messages, f)
+
+    def _sanitize_tool_protocol(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Drop orphan tool messages so cached history always remains OpenAI-tool-protocol-valid.
+
+        A tool message (role=='tool') must directly follow an assistant message with tool_calls,
+        and its tool_call_id must match one of those tool_calls.
+
+        We only DROP invalid tool messages (and leave the rest untouched) to avoid corrupting
+        long-lived chats.
+        """
+        sanitized: List[Dict[str, Any]] = []
+        last_tool_call_ids: set[str] = set()
+
+        for m in messages:
+            role = m.get("role")
+
+            if role == "assistant":
+                sanitized.append(m)
+                # Find all tool call IDs, and save for the "role" check below:
+                last_tool_call_ids = set()
+                tool_calls = m.get("tool_calls") or []
+                if isinstance(tool_calls, list):
+                    for tc in tool_calls:
+                        if isinstance(tc, dict):
+                            tc_id = tc.get("id")
+                            if isinstance(tc_id, str) and tc_id:
+                                last_tool_call_ids.add(tc_id)
+                continue
+
+            if role == "tool":
+                tc_id = m.get("tool_call_id")
+                if isinstance(tc_id, str) and tc_id and tc_id in last_tool_call_ids:
+                    # all good, the id matches with previous search
+                    sanitized.append(m)
+                # else: drop orphan/invalid tool message
+                continue
+
+            # Default: keep message
+            sanitized.append(m)
+
+        return sanitized
 
     def _limit_tokens(self, chat_id, token_limit):
         # First: prune older tool outputs (developer role) to reduce context size.
