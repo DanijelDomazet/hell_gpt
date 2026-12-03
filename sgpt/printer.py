@@ -8,6 +8,7 @@ from rich.live_render import VerticalOverflowMethod
 from rich.markdown import Markdown
 from typer import secho
 
+NO_MARKDOWN=False
 
 class Printer(ABC):
     console = Console()
@@ -43,30 +44,37 @@ class MarkdownPrinter(Printer):
 
     def live_print(self, chunks: Generator[str, None, None]) -> str:
         full_completion = ""
-        with Live(
-            console=self.console,
-            vertical_overflow=self.vertical_overflow,
-            auto_refresh=False,
-            screen=False
-        ) as live:
-            last_refresh = time.monotonic()
+
+        if NO_MARKDOWN:
             for chunk in chunks:
                 full_completion += chunk
-                if (
-                    self.refresh_interval == 0
-                    or time.monotonic() - last_refresh >= self.refresh_interval
-                ):
-                    live.update(
-                        Markdown(markup=full_completion, code_theme=self.theme),
-                        refresh=True,
-                    )
-                    last_refresh = time.monotonic()
+                self.console.print(chunk, end="")
+            self.console.print()  # newline
+        else:
+            with Live(
+                console=self.console,
+                vertical_overflow=self.vertical_overflow,
+                auto_refresh=False,
+                screen=False
+            ) as live:
+                last_refresh = time.monotonic()
+                for chunk in chunks:
+                    full_completion += chunk
+                    if (
+                        self.refresh_interval == 0
+                        or time.monotonic() - last_refresh >= self.refresh_interval
+                    ):
+                        live.update(
+                            Markdown(markup=full_completion, code_theme=self.theme),
+                            refresh=True,
+                        )
+                        last_refresh = time.monotonic()
 
-            # Ensure the complete output is always rendered when streaming finishes.
-            live.update(
-                Markdown(markup=full_completion, code_theme=self.theme),
-                refresh=True,
-            )
+                # Ensure the complete output is always rendered when streaming finishes.
+                live.update(
+                    Markdown(markup=full_completion, code_theme=self.theme),
+                    refresh=True,
+                )
 
         return full_completion
 
