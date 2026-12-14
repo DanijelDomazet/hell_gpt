@@ -128,13 +128,15 @@ class Function(BaseModel):
         service = _gmail_service()
 
         # 1) list message IDs
-        list_req = (
-            service.users()
-            .messages()
-            .list(userId="me", q=q, maxResults=max(1, min(int(max_results), 200)))
-        )
+        list_kwargs: Dict[str, Any] = {
+            "userId": "me",
+            "q": q,
+            "maxResults": max(1, min(int(max_results), 200)),
+        }
         if page_token:
-            list_req = list_req.pageToken(page_token)
+            list_kwargs["pageToken"] = page_token
+
+        list_req = service.users().messages().list(**list_kwargs)
 
         resp = list_req.execute()
         msgs = resp.get("messages", []) or []
