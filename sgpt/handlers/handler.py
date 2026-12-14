@@ -3,6 +3,7 @@ import inspect
 from pathlib import Path
 from typing import Any, Callable, Dict, Generator, List, Optional, cast
 
+import tiktoken
 from rich.live_render import VerticalOverflowMethod
 
 from ..cache import Cache
@@ -61,6 +62,56 @@ class Handler:
 
     def make_messages(self, prompt: str) -> List[Dict[str, str]]:
         raise NotImplementedError
+
+    def _estimate_prompt_tokens(
+        self, messages: List[Dict[str, Any]], model: str
+    ) -> int:
+        """Best-effort prompt token estimate for the *request payload*.
+
+        We include tool calls (assistant.tool_calls) and tool responses (role=='tool')
+        because they are part of the context sent to the model, even when content is None.
+
+        This is an approximation intended for monitoring token_limit, not exact billing.
+        """
+        parts: list[str] = []
+        for m in messages:
+            role = m.get("role", "")
+            parts.append(f"role:{role}")
+
+            content = m.get("content")
+            if isinstance(content, str) and content:
+                parts.append(content)
+
+            # Assistant tool calls
+            tool_calls = m.get("tool_calls")
+            if isinstance(tool_calls, list) and tool_calls:
+                for tc in tool_calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function")
+                    if isinstance(fn, dict):
+                        name = fn.get("name")
+                        args = fn.get("arguments")
+                        if isinstance(name, str) and name:
+                            parts.append(f"tool_call_name:{name}")
+                        if isinstance(args, str) and args:
+                            parts.append(f"tool_call_args:{args}")
+                    tc_id = tc.get("id")
+                    if isinstance(tc_id, str) and tc_id:
+                        parts.append(f"tool_call_id:{tc_id}")
+
+            # Tool response metadata
+            if role == "tool":
+                tc_id = m.get("tool_call_id")
+                if isinstance(tc_id, str) and tc_id:
+                    parts.append(f"tool_call_id:{tc_id}")
+
+        text = "\n".join(parts)
+        try:
+            enc = tiktoken.encoding_for_model(model)
+        except Exception:
+            enc = tiktoken.get_encoding("o200k_base")
+        return len(enc.encode(text))
 
     def handle_function_call(
         self,
@@ -138,6 +189,11 @@ class Handler:
             additional_kwargs["tools"] = functions
             # Danijel: not supported by new o3 model, so comment out
             # additional_kwargs["parallel_tool_calls"] = False
+
+        # Print prompt token estimate for the request payload (stdout).
+        # Best-effort approximation to help monitor proximity to token limits.
+        print(f"[tokens ≈ {self._estimate_prompt_tokens(messages, model)}]")
+        print("")
 
         response = completion(
             model=model,
